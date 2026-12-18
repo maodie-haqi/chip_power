@@ -100,7 +100,7 @@ python deepseek_v3_cost.py --quick --html timeline.html
 
 | 模块 | 单设备参数 | 空闲 W | 满载 W |
 | --- | --- | ---: | ---: |
-| TPE | 2 个 TPE，暂按每个含 4 个 128 × 128 阵列。合计 FP8 756 TFLOP/s，BF16 450 TFLOP/s | 8.4 | 320 |
+| TPE | 4 个 TPE，每个 TPE 含 1 个 128 × 128 阵列。单设备合计 FP8 756 TFLOP/s，BF16 450 TFLOP/s | 8.4 | 320 |
 | VPU | 60 TOP/s，向量、归约和特殊函数 | 7.65 | 82.86 |
 | LPU | 2 个 128 × 128 转置单元，每个 1000 万块/s，支持 transpose 和 permute | 1 | 13.818 |
 | HBM | 6 TB，0.7 TB/s | 3.61 | 21.748 |
@@ -109,7 +109,7 @@ python deepseek_v3_cost.py --quick --html timeline.html
 | ICI | 片间单向 400 GB/s | 0.35 | 44.744 |
 | NoC | 片上网络暂按 1 TB/s | 2.06 | 29.29 |
 
-**需要校准的参数**包括 BF16 峰值、VPU 算力、LPU 每秒块数、VMEM 带宽和 NoC 带宽。VMEM 的空闲与满载输入相同，所以功耗曲线恒为 2 W。PCIe 在本模型中只计空闲功耗。
+**需要校准的参数**包括 VPU 算力、LPU 每秒块数、VMEM 带宽和 NoC 带宽。VMEM 的空闲与满载输入相同，所以功耗曲线恒为 2 W。PCIe 在本模型中只计空闲功耗。
 
 全局批量必须能被 `devices × micro_batch` 整除。设备数和路由专家数都须能被 `ep_size` 整除。程序会检查 HBM 估算容量和 VMEM 双缓冲大小。
 

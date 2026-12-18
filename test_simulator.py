@@ -18,6 +18,14 @@ from power_timeline import rolling_max
 
 
 class SchedulingTests(unittest.TestCase):
+    def test_tpe_array_waves_and_device_peak(self):
+        hw = Hardware(devices=1, tpe_count=4, arrays_per_tpe=1, array_rows=128, array_cols=128,
+                      tpe_fp8_flops=756e12, tpe_bf16_flops=450e12)
+        self.assertEqual(hw.tpe_peak('fp8'), 756e12)
+        self.assertEqual(hw.tpe_peak('bf16'), 450e12)
+        self.assertEqual(hw.tile_factor([(128, 4*128)]), 1)
+        self.assertEqual(hw.tile_factor([(128, 5*128)]), 8/5)
+
     def test_service_times(self):
         hw = Hardware(devices=1, launch_us=1, util_limit=0.9)
         work = (0, hw.vpu_ops*0.9, 0, hw.hbm_bandwidth*1.8, 0, 0, 0, 0)

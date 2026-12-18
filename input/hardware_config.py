@@ -17,15 +17,15 @@ class HardwareConfig:
     # 设备数须为专家并行度的整数倍，全局批量须能被设备数与本地微批大小的乘积整除。
     devices: int = 64
 
-    # 每设备 TPE 结构。暂按每个 TPE 内有 4 个阵列配置。
-    tpe_count: int = 2
-    arrays_per_tpe: int = 4
+    # 每台设备有 4 个 TPE，每个 TPE 含 1 个 128 × 128 阵列。
+    tpe_count: int = 4
+    arrays_per_tpe: int = 1
     array_rows: int = 128
     array_cols: int = 128
 
     # 每设备所有 TPE 的合计峰值，不再乘 TPE 或阵列数量。
     tpe_fp8_flops: float = 756e12
-    tpe_bf16_flops: float = 450e12  # 暂用示例值，待替换为硬件实参
+    tpe_bf16_flops: float = 450e12
     vpu_ops: float = 60e12         # 向量算术，OP/ss
 
     # 两个并行 LPU，支持 transpose 和 permute。吞吐率按每个单元每秒处理的块数设置。
