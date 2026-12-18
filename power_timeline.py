@@ -16,10 +16,9 @@ import math
 from pathlib import Path
 
 from input.power_config import POWER_WATTS
-from output_paths import OUTPUT, input_csv
+from output_paths import OUTPUT, input_csv, mode_folder
 
-from deepseek_v3_cost import UNITS as NAMES, MODES, Simulator
-from input.hardware_config import INCLUDE_GROUPED
+from deepseek_v3_cost import UNITS as NAMES, MODES, Simulator, write_schedule_comparison
 
 
 def power(watts, percent):
@@ -112,7 +111,7 @@ def rolling_max(trace, window=1.):
 
 
 def analyze(source, out, details=False, draw=True, mode='parallel'):
-    folder = '' if mode=='parallel' else mode
+    folder = mode_folder(mode)
     caption = MODES.get(mode,'导入时间线')
     if set(POWER_WATTS)!=set(NAMES):
         raise ValueError('未知功耗模块，请检查 POWER_WATTS 的拼写')
@@ -209,14 +208,15 @@ def run_case(args,mode):
     from_csv_file = args.input is not None
     sim = None if from_csv_file else Simulator(mode=mode).simulate_step()
     source = from_csv(input_csv(args.input)) if from_csv_file else from_simulator(sim)
-    folder = '' if mode=='parallel' else mode
+    folder = mode_folder(mode)
     print('\n正在计算',MODES.get(mode,'导入时间线'),flush=True)
     if args.events and not args.no_plot:
         source = list(source)
     totals=analyze(source,args.out,args.events,not args.no_plot,mode)
-    if args.events and sim is not None:
+    if sim is not None:
         csv_dir=args.out/'csv'/folder
-        sim.export(csv_dir/'timeline.csv')
+        if args.events:
+            sim.export(csv_dir/'timeline.csv')
         sim.summary(csv_dir/'stages.csv',display=False)
     if args.events and not args.no_plot:
         from step_images import generate
@@ -227,6 +227,7 @@ def run_case(args,mode):
 
 def compare(cases,out,draw):
     path=out/'csv'/'comparison.csv'
+    write_schedule_comparison([sim for sim,_ in cases],path.with_name('schedule_comparison.csv'))
     base=cases[0][0].stages()['全步']
     rows=[]
     with path.open('w',encoding='utf-8-sig',newline='') as f:
@@ -235,15 +236,12 @@ def compare(cases,out,draw):
                          '最大1s平均_W','窗口开始_s','窗口结束_s','忽略依赖下界_s','模块服务_s'])
         for sim,totals in cases:
             step=sim.stages()['全步']
-            if not all(math.isclose(x,y,rel_tol=1e-9) for x,y in zip(base.work,step.work)):
-                raise ArithmeticError('不同调度的总工作量不一致')
             ratio=base.seconds/step.seconds
             for i,(name,st,util) in enumerate(zip(NAMES+('合计',),totals,(*step.util(sim.hw),None))):
                 writer.writerow([sim.mode,name,step.seconds,ratio,util,st.mean,st.peak,st.energy,
                                  st.maximum_1s,st.start_1s,None if st.start_1s is None else st.start_1s+1,
                                  sim.relaxed_seconds,sim.service[i] if i<len(NAMES) else None])
             rows.append((MODES[sim.mode],step.seconds,ratio,totals[-1]))
-            print(f'{MODES[sim.mode]} {step.seconds:.6f} s，串行耗时 / 本模式耗时 = {ratio:.3f} 倍')
     print(f'忽略所有依赖，保留启动开销的整步理论下界 {sim.relaxed_seconds:.6f} s')
     if draw:
         from quick_view import comparison_plot
@@ -251,11 +249,11 @@ def compare(cases,out,draw):
 
 
 def main():
-    parser=argparse.ArgumentParser(description='同时计算全串行和算子内极限并行的模块功耗、1 秒滑窗峰值及能耗')
+    parser=argparse.ArgumentParser(description='同时计算全串行、自定义分组和算子内极限并行的模块功耗、1 秒滑窗峰值及能耗')
     parser.add_argument('--input',type=Path,help='仅分析已有时间线，写入 imported 子目录')
     parser.add_argument('--out',type=Path,default=OUTPUT,help='输出根目录，按 png 和 csv 分类')
     parser.add_argument('--events',action='store_true',help='覆盖逐事件 CSV 并输出完整训练步分图')
-    parser.add_argument('--grouped',action='store_true',help='额外计算硬件配置里的自定义分组')
+    parser.add_argument('--grouped',action='store_true',help='兼容旧命令，默认已包含自定义分组')
     parser.add_argument('--no-plot',action='store_true',help='只输出数字和 CSV，无需 Pillow')
     args=parser.parse_args()
     try:
@@ -267,10 +265,7 @@ def main():
                 raise ValueError('请指定独立的输出目录以避免覆盖输入')
             run_case(args,'imported')
         else:
-            modes=['serial','parallel']
-            if args.grouped or INCLUDE_GROUPED:
-                modes.append('grouped')
-            compare([run_case(args,m) for m in modes],args.out,not args.no_plot)
+            compare([run_case(args,m) for m in MODES],args.out,not args.no_plot)
         print('输出目录',args.out.resolve())
     except (OSError,ValueError,KeyError,MemoryError,ArithmeticError) as exc:
         parser.error(str(exc))

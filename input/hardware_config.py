@@ -4,8 +4,7 @@
 """
 from dataclasses import dataclass
 
-# power_timeline.py 默认同时运行串行和算子内极限并行。改为 True 还会输出自定义分组。
-INCLUDE_GROUPED = False
+# 默认仿真同时输出全串行、自定义分组和算子内极限并行。
 # 自定义调度按 | 从左到右依次执行，同一组的模块用 + 连接，同时启动。
 # 每个模块须恰好出现一次。每个算子只使用有工作量的模块，空组不耗时。
 MODULE_GROUPS = 'HBM+NoC+VMEM+ICI+PCIe|TPE+VPU+LPU'

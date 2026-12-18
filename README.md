@@ -1,38 +1,64 @@
 # chip_power
 
-用 Python 估算 DeepSeek-V3 预训练中一次参数更新的计算量、数据搬运量、硬件利用率和功耗。输入模型尺寸与硬件参数后，程序会用同一份工作量分别模拟**全串行**和**算子内极限并行**，并找出每个模块功耗最高的连续 1 秒。
+用 Python 估算 DeepSeek-V3 预训练一次参数更新的耗时、硬件利用率、单设备功耗和能耗。每次默认仿真都用同一份工作量比较**全串行、自定义分组、算子内极限并行**。三种模式都按相同顺序执行算子，只改变同一算子内各硬件模块的重叠方式。相同输入可复现相同结果。
 
-计算只用模型结构和参数，无需下载模型权重、训练数据或使用 GPU。所有时间和功耗均为模型估算值。默认配置中的部分硬件参数是示例值，适合用来比较调度方案。
+无需模型权重、训练数据或 GPU。所有数值均为模型估算，部分硬件参数为示例值。
+
+## 仿真结果
+
+下图使用 512 台设备，专家并行度 64，序列长度 4096，全局批量 15360，每台设备每轮处理 1 条序列，每步共 30 轮微批。加速比以全串行为基准，功耗与能耗按单台设备计算。
+
+![512 台设备下三种调度的耗时、功耗与能耗](results/512/comparison.png)
+
+| 调度 | 整步耗时 | 加速比 | 平均功耗 | 最大 1 秒平均功耗 | 单步能耗 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 全串行 | 173.054 s | 1.000× | 129.197 W | 143.126 W | 22.358 kJ |
+| 自定义分组 | 123.905 s | 1.397× | 170.143 W | 180.610 W | 21.082 kJ |
+| 算子内极限并行 | 94.879 s | 1.824× | 214.250 W | 226.569 W | 20.328 kJ |
+
+从全串行切换到算子内极限并行，整步缩短约 78.17 秒。更多模块同时工作，平均功耗上升。按当前线性功耗模型，三种模式的动态能耗相同，耗时缩短减少了空闲基线对应的能耗。
+
+[各阶段耗时与模块排布](results/512/schedule_comparison.csv) · [每个模块的功耗、利用率与峰值窗口](results/512/comparison.csv)
+
+| 模式 | 阶段与功耗 | 整步图 | 离线时间线 | 完整数据 |
+| --- | --- | --- | --- | --- |
+| 全串行 | [阶段](results/512/serial/stages.csv) · [功耗](results/512/serial/power_summary.csv) | [利用率](results/512/serial/00_step_util.png) · [功耗](results/512/serial/00_step_power.png) | [HTML](results/512/serial/timeline.html) | [事件 CSV](results/512/serial/events.zip) · [分段图](results/512/serial/microbatches.zip) |
+| 自定义分组 | [阶段](results/512/grouped/stages.csv) · [功耗](results/512/grouped/power_summary.csv) | [利用率](results/512/grouped/00_step_util.png) · [功耗](results/512/grouped/00_step_power.png) | [HTML](results/512/grouped/timeline.html) | [事件 CSV](results/512/grouped/events.zip) · [分段图](results/512/grouped/microbatches.zip) |
+| 算子内极限并行 | [阶段](results/512/parallel/stages.csv) · [功耗](results/512/parallel/power_summary.csv) | [利用率](results/512/parallel/00_step_util.png) · [功耗](results/512/parallel/00_step_power.png) | [HTML](results/512/parallel/timeline.html) | [事件 CSV](results/512/parallel/events.zip) · [分段图](results/512/parallel/microbatches.zip) |
+
+下载 HTML 后用浏览器打开，可缩放查看算子时间线。每个 `events.zip` 包含 `timeline.csv` 和 `power_timeline.csv`，两张表各有 572,740 个事件。`microbatches.zip` 包含 30 轮微批及 AdamW 更新的 62 张分段图，对应同目录的 `index.csv`。
+
+仓库默认配置为 **64 台设备、240 轮微批**。查看[对比图](results/64/comparison.png)、[调度汇总](results/64/schedule_comparison.csv)和[功耗汇总](results/64/comparison.csv)。三种模式整步耗时依次为 1459.989、1033.948 和 801.697 秒。可用 `python deepseek_v3_cost.py --quick --devices 64` 复现耗时，要复现上表的完整结果，在 `input/hardware_config.py` 中将 `devices` 改为 512，再运行 `python power_timeline.py --events`。
 
 ## 快速开始
 
-需要 Python 3.9 或更高版本。绘制 PNG 需要 Pillow。在 VS Code 终端中运行以下命令。
+使用 Python 3.9 或更高版本。只看三种调度的耗时和利用率时，运行以下命令即可。
 
 ```bash
 git clone https://github.com/maodie-haqi/chip_power.git
 cd chip_power
-python -m pip install -r requirements.txt
-python power_timeline.py --events
+python deepseek_v3_cost.py --quick
 ```
 
-已经打开项目文件夹时，只需执行最后两行。完成后先看 `output/png/comparison.png`，再打开 `output/csv/comparison.csv` 查看各模块的功耗、能耗、利用率和峰值窗口。完整导出的文件较大，64 台设备的配置每种模式会生成约 458 万个时间段。只想快速查看汇总时，可以跳过逐事件导出和绘图。
+终端会打印三种调度的耗时和加速比，并写入 `output/csv/schedule_comparison.csv` 及各模式的 `stages.csv`。计算功耗并绘制对比图时需要 Pillow。
 
 ```bash
-python power_timeline.py --no-plot
+python -m pip install "Pillow>=10.0"
+python power_timeline.py
 ```
 
-### 运行示例
+先看 `output/png/comparison.png`，再打开 `output/csv/comparison.csv` 查看各模块的功耗、能耗、利用率和峰值窗口。下列命令按需使用。
 
-仓库默认使用 **64 台设备**，每步有 240 轮微批。用 `python deepseek_v3_cost.py --quick --mode serial` 和 `python deepseek_v3_cost.py --quick --mode parallel` 可以快速核对耗时，分别约为 1459.989 s 和 801.697 s。
+```bash
+# 只输出功耗和调度汇总，无需 Pillow
+python power_timeline.py --no-plot
 
-下表是 **512 台设备** 的完整功耗示例。要复现该表，在 `input/hardware_config.py` 中设置 `devices: int = 512`，再运行 `python power_timeline.py --events`。其余参数保持不变，序列长度 4096，全局批量 15360，每台设备每轮处理 1 条序列，共 30 轮微批。表中功耗和能耗均按单设备计算，时间指一次完整参数更新。
+# 追加逐事件 CSV 和逐微批分图，512 台配置的三组事件表合计约 564 MB
+python power_timeline.py --events
 
-| 调度方式 | 整步耗时 | 相对串行加速比 | 平均功耗 | 最大 1 秒平均功耗 | 单步能耗 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 全串行 | 173.054 s | 1.00× | 129.197 W | 143.126 W | 22.358 kJ |
-| 算子内极限并行 | 94.879 s | 1.82× | 214.250 W | 226.569 W | 20.328 kJ |
-
-并行时更多模块同时工作，平均功耗上升。两次仿真执行的总工作量相同，按线性功耗公式计算的动态能耗也相同。并行缩短了整步时间，因此减少了空闲基线对应的能耗。
+# 三种调度各生成一份可离线查看的 HTML 时间线
+python deepseek_v3_cost.py --quick --html timeline.html
+```
 
 ## 修改输入
 
@@ -97,10 +123,10 @@ MODULE_GROUPS = 'HBM+NoC+VMEM+ICI+PCIe|TPE+VPU+LPU'
 ```
 
 ```bash
-python power_timeline.py --events --grouped
+python power_timeline.py --events
 ```
 
-此命令会保留串行和并行两组结果，并额外生成自定义组。设置 `INCLUDE_GROUPED = True` 后，默认也会计算第三组。仅调整串行模块的顺序会改变瞬时功耗的时间分布。改变分组才可能改变整步耗时。
+每次仿真都会计算这三组。旧命令中的 `--grouped` 仍然可用。仅调整串行模块的顺序会改变瞬时功耗的时间分布。改变分组才可能改变整步耗时。
 
 ### 如何读利用率和功耗
 
@@ -111,10 +137,11 @@ python power_timeline.py --events --grouped
 
 ## 输出文件
 
-`output/csv/` 和 `output/png/` 根目录保留算子内极限并行结果。两个目录下的 `serial/` 存放串行结果，`grouped/` 存放可选分组结果。
+`output/csv/` 和 `output/png/` 根目录保留算子内极限并行结果。两个目录下的 `serial/` 存放串行结果，`grouped/` 存放自定义分组结果。离线时间线在 `output/html/` 下按相同方式存放。`results/` 保存仓库中的示例，运行仿真只会更新指定的输出目录。
 
 | 文件 | 内容 |
 | --- | --- |
+| `csv/schedule_comparison.csv` | 每种调度一行，列出整步和分阶段耗时、加速比、各模块利用率及实际分组 |
 | `csv/comparison.csv`、`png/comparison.png` | 多种调度对比。CSV 每个模块一行，另有合计行 |
 | `csv/power_summary.csv` | 阶段和整步的功耗、能耗、空闲与满载值。在“全步”行读取最大 1 秒均值及窗口起止时间 |
 | `csv/timeline.csv`、`csv/power_timeline.csv` | `--events` 导出的分段工作量、利用率和功耗。同一算子可有多行，启动区间各模块利用率为零 |
@@ -125,12 +152,15 @@ python power_timeline.py --events --grouped
 
 PNG 按像素覆盖时间进行加权平均，短尖峰可能被平滑。精确的峰值和时间窗口以 CSV 为准。默认覆盖本次命令生成的同名文件，`--no-plot` 不刷新图片。需要保留旧实验时使用 `--out output/experiment_02`。
 
+`step_images.py` 默认生成三组分图。传入 `--input` 时仅分析已有时间线，无法从导出的分段数据重新安排模块。`--cost-only` 只计算静态工作量，跳过调度。
+
 ## 其他命令
 
 ```bash
-# 只比较一个模式的各阶段耗时和利用率
+# 只运行指定模式，省略 --mode 或传入 all 可比较全部三种模式
 python deepseek_v3_cost.py --quick --mode parallel
 python deepseek_v3_cost.py --quick --mode serial
+python deepseek_v3_cost.py --quick --mode grouped
 
 # 导出每 token、每步及训练总量的静态算子估算
 python deepseek_v3_cost.py --cost-only --csv costs.csv

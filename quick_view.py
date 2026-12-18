@@ -46,7 +46,7 @@ def render(sim, units, path):
         bins.add(t,t+e.seconds,cache[id(e)])
         t += e.seconds
     summary = '   ·   '.join(f'{k} {e.seconds:.3f} s' for k,e in stages.items() if k!='全步')
-    plot(path,'训练负载  /  完整训练步',f'全步 {step.seconds:.3f} s    ·    {sim.rounds} 轮微批    ·    {sim.hw.devices} 台设备',
+    plot(path,'训练负载  /  完整训练步',f'{sim.mode}    ·    全步 {step.seconds:.3f} s    ·    {sim.rounds} 轮微批    ·    {sim.hw.devices} 台设备',
          units,bins,step.util(sim.hw),[100]*len(units),'%',summary,
          '覆盖前向、重算、反向、梯度累积与参数更新。运行 python step_images.py 可按微批查看利用率和功耗。')
 

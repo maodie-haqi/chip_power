@@ -13,7 +13,8 @@ from itertools import groupby
 from pathlib import Path
 
 from power_timeline import POWER_WATTS, NAMES, from_csv, from_simulator, power
-from output_paths import OUTPUT, input_csv
+from output_paths import OUTPUT, input_csv, mode_folder
+from deepseek_v3_cost import MODES, Simulator, write_schedule_comparison
 import re
 import shutil
 from quick_view import Bins, plot
@@ -142,8 +143,13 @@ def main():
     try:
         if args.input and args.input.resolve()==(args.out/'csv'/'index.csv').resolve():
             raise ValueError('索引不能覆盖输入文件')
-        generate(from_csv(input_csv(args.input)) if args.input else from_simulator(),args.out,
-                 caption='导入时间线' if args.input else '算子内极限并行')
+        if args.input:
+            generate(from_csv(input_csv(args.input)),args.out,caption='导入时间线')
+        else:
+            sims = [Simulator(mode=mode).simulate_step() for mode in MODES]
+            write_schedule_comparison(sims,args.out/'csv'/'schedule_comparison.csv')
+            for sim in sims:
+                generate(from_simulator(sim),args.out,mode_folder(sim.mode),MODES[sim.mode])
     except (ValueError,KeyError,OSError,MemoryError,ArithmeticError) as exc:
         parser.error(str(exc))
 

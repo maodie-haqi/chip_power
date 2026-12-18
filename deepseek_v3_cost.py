@@ -37,7 +37,7 @@ from pathlib import Path
 
 from input.hardware_config import HardwareConfig, MODULE_GROUPS, SERIAL_ORDER
 from input.model_config import Model, Run
-from output_paths import output_file
+from output_paths import mode_folder, output_file
 
 
 @dataclass(frozen=True)
@@ -322,7 +322,7 @@ def main():
         parser.add_argument(*flags, type=HardwareConfig.__annotations__[key],
                             default=getattr(HardwareConfig,key), help=text if key=='devices' else '单设备 '+text)
     parser.add_argument('--tpe-flops','--mxu-flops', type=float, help='同时指定两种精度的 TPE 峰值')
-    parser.add_argument('--mode',choices=MODES,default='parallel',help='模块调度方式')
+    parser.add_argument('--mode',choices=['all',*MODES],default='all',help='默认比较三种调度，也可指定单一模式')
     parser.add_argument('--quick', action='store_true', help='仅显示终端利用率条形图和训练阶段耗时')
     parser.add_argument('--png', nargs='?', const=Path('overview.png'), type=Path, help='导出静态概览，默认 overview.png')
     parser.add_argument('--timeline-csv', type=Path, help='按时间顺序导出一次全局更新的所有事件')
@@ -335,40 +335,66 @@ def main():
             parser.error('--tpe-flops 不能与分精度峰值同时指定')
         args.tpe_fp8_flops = args.tpe_bf16_flops = args.tpe_flops
     try:
-        for field,folder in [('csv','csv'),('summary_csv','csv'),('timeline_csv','csv'),('png','png'),('html','html')]:
-            if getattr(args,field):
-                setattr(args,field,output_file(getattr(args,field),folder))
-        paths = [p.resolve() for p in (args.csv, args.timeline_csv, args.summary_csv, args.html, args.png) if p]
+        if args.cost_only and (args.timeline_csv or args.summary_csv or args.html or args.png or args.quick):
+            raise ValueError('--cost-only 与时间线输出不兼容')
+        modes = tuple(MODES) if args.mode == 'all' else (args.mode,)
+        if args.cost_only:
+            modes = ()
+        if args.csv:
+            args.csv = output_file(args.csv,'csv')
+        comparison = None
+        if len(modes) > 1:
+            args.summary_csv = args.summary_csv or Path('stages.csv')
+            comparison = output_file(args.summary_csv,'csv').with_name('schedule_comparison.csv')
+        outputs = {}
+        paths = [p for p in (args.csv, comparison) if p]
+        for mode in modes:
+            files = {}
+            for field,folder in [('summary_csv','csv'),('timeline_csv','csv'),('png','png'),('html','html')]:
+                path = getattr(args,field)
+                if path:
+                    path = output_file(path,folder)
+                    if comparison:
+                        path = path.parent/mode_folder(mode)/path.name
+                        path.parent.mkdir(parents=True,exist_ok=True)
+                    files[field] = path
+                    paths.append(path)
+            outputs[mode] = files
+        paths = [p.resolve() for p in paths]
         base = Path(__file__).resolve().parent
         sources = set(base.glob('*.py')) | set((base/'input').glob('*.py'))
         if len(set(paths)) != len(paths) or sources.intersection(paths):
             raise ValueError('各输出路径须互不相同且不能覆盖脚本')
-        if args.cost_only and (args.timeline_csv or args.summary_csv or args.html or args.png or args.quick):
-            raise ValueError('--cost-only 与时间线输出不兼容')
         run = Run(**{k:getattr(args,k) for k in Run.__annotations__})
         rows = estimate(run)
-        if not args.cost_only:
-            hw = Hardware(**{f.name: getattr(args, f.name) for f in fields(HardwareConfig)})
-            sim = Simulator(run,hw,mode=args.mode).simulate_step()
         if not args.quick:
             report(rows,run,args.details)
         if args.csv:
             export_csv(args.csv,rows,run)
-        if not args.cost_only:
+        if args.cost_only:
+            if args.csv:
+                print('已写入',args.csv)
+            return
+        hw = Hardware(**{f.name: getattr(args, f.name) for f in fields(HardwareConfig)})
+        sims = [Simulator(run,hw,mode=mode).simulate_step() for mode in modes]
+        for sim in sims:
+            files = outputs[sim.mode]
             if args.quick:
                 from quick_view import terminal
                 terminal(sim,UNITS)
-            if not args.quick or args.summary_csv:
-                sim.summary(args.summary_csv)
+            sim.summary(files.get('summary_csv'),display=not args.quick)
             if args.png:
                 from quick_view import render
-                render(sim,UNITS,args.png)
+                render(sim,UNITS,files['png'])
             if args.timeline_csv:
-                sim.export(args.timeline_csv)
+                sim.export(files['timeline_csv'])
             if args.html:
-                sim.html(args.html)
+                sim.html(files['html'])
         for path in paths:
-            print('已写入',path)
+            if not comparison or path != comparison.resolve():
+                print('已写入',path)
+        if comparison:
+            write_schedule_comparison(sims,comparison)
     except (ArithmeticError,ValueError,OSError,MemoryError) as exc:
         parser.error(str(exc))
 
@@ -382,7 +408,31 @@ UNITS = ('TPE','VPU','LPU','HBM','VMEM','PCIe','ICI','NoC')
 COLUMNS = ('TPE_FLOP','VPU_OP','LPU_元素数','HBM_B','VMEM_B','PCIe_B','ICI_B','NoC_B')
 
 
-MODES = {'serial':'全串行', 'parallel':'算子内极限并行', 'grouped':'自定义分组'}
+MODES = {'serial':'全串行', 'grouped':'自定义分组', 'parallel':'算子内极限并行'}
+
+
+def write_schedule_comparison(sims, path):
+    stages = {sim.mode: sim.stages() for sim in sims}
+    base = stages['serial']['全步']
+    phases = [name for name in stages['serial'] if name != '全步']
+    rows = []
+    for sim in sims:
+        case = stages[sim.mode]
+        step = case['全步']
+        if not all(math.isclose(x,y,rel_tol=1e-9) for x,y in zip(base.work,step.work)):
+            raise ArithmeticError('不同调度的总工作量不一致')
+        groups = '|'.join('+'.join(UNITS[i] for i in group) for group in sim.groups)
+        rows.append([sim.mode, MODES[sim.mode], step.seconds, base.seconds/step.seconds,
+                     *(case[p].seconds for p in phases), *step.util(sim.hw), groups])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('w',encoding='utf-8-sig',newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['调度','名称','整步_s','相对串行加速比',*(p+'_s' for p in phases),
+                         *(unit+'_%' for unit in UNITS),'模块排布'])
+        writer.writerows(rows)
+    for _,name,seconds,ratio,*_ in rows:
+        print(f'{name}  {seconds:.6f} s，串行耗时 / 本模式耗时 = {ratio:.3f} 倍')
+    print('调度对比',path.resolve())
 
 
 def schedule_groups(mode, groups=MODULE_GROUPS):
@@ -807,7 +857,7 @@ class Simulator:
     def summary(self,path=None,display=True):
         stages = self.stages()
         if display:
-            print(f'\n一次更新 | 假设 {self.hw.devices} 台设备理想均分，每步 {self.rounds} 轮微批')
+            print(f'\n{MODES[self.mode]} | 一次更新 | 假设 {self.hw.devices} 台设备理想均分，每步 {self.rounds} 轮微批')
             print(f'每设备 HBM 估计 {self.hbm_used/1e9:.2f}/{self.hw.hbm_capacity/1e9:g} GB，'
                   f'VMEM 双缓冲 {2*self.hw.tile_bytes/1e6:g}/{self.hw.vmem_capacity/1e6:g} MB')
             print(f'单设备 {self.hw.tpe_count} 个 TPE，每个 {self.hw.arrays_per_tpe} 个 {self.hw.array_rows}×{self.hw.array_cols} 阵列，PCIe {self.hw.pcie_bandwidth/1e9:g} GB/s')

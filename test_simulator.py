@@ -1,5 +1,14 @@
 """Run with python -m unittest -v."""
+import csv
+import io
 import math
+from contextlib import redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import deepseek_v3_cost
+import power_timeline
 import unittest
 from dataclasses import replace
 
@@ -51,6 +60,44 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(UNITS[s.service.index(max(s.service))], 'NoC')
         with self.assertRaises(ValueError):
             schedule_groups('grouped','VPU+HBM|VPU')
+
+
+class OutputTests(unittest.TestCase):
+    def test_default_comparison_and_single_mode(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            args = ['cost', '--quick', '--global-batch', str(Hardware().devices),
+                    '--summary-csv', str(root/'stages.csv')]
+            with patch('sys.argv',args):
+                deepseek_v3_cost.main()
+            with (root/'schedule_comparison.csv').open(encoding='utf-8-sig') as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([r['调度'] for r in rows], ['serial','grouped','parallel'])
+            for row,sub in zip(rows,['serial','grouped','']):
+                with (root/sub/'stages.csv').open(encoding='utf-8-sig') as f:
+                    step = list(csv.DictReader(f))[-1]
+                self.assertEqual(row['整步_s'],step['耗时_s'])
+                self.assertAlmostEqual(float(row['相对串行加速比']),
+                                       float(rows[0]['整步_s'])/float(step['耗时_s']))
+            with patch('sys.argv',args[:-1]+[str(root/'single.csv'),'--mode','serial']):
+                deepseek_v3_cost.main()
+            self.assertEqual((root/'single.csv').read_bytes(),(root/'serial/stages.csv').read_bytes())
+
+    def test_power_default_outputs(self):
+        run = replace(Run(),global_batch=Hardware().devices)
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            with patch('sys.argv',['power','--no-plot','--out',tmp]), \
+                 patch.object(power_timeline,'Simulator',lambda mode: Simulator(run,mode=mode)):
+                power_timeline.main()
+            root = Path(tmp)/'csv'
+            with (root/'comparison.csv').open(encoding='utf-8-sig') as f:
+                totals = [r for r in csv.DictReader(f) if r['模块']=='合计']
+            self.assertEqual([r['调度'] for r in totals],['serial','grouped','parallel'])
+            self.assertTrue((root/'schedule_comparison.csv').is_file())
+            for sub in ('serial','grouped',''):
+                self.assertTrue((root/sub/'power_summary.csv').is_file())
+                self.assertTrue((root/sub/'stages.csv').is_file())
+                self.assertFalse((root/sub/'timeline.csv').exists())
 
 
 class PowerTests(unittest.TestCase):
