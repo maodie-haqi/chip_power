@@ -1,0 +1,74 @@
+"""Run with python -m unittest -v."""
+import math
+import unittest
+from dataclasses import replace
+
+from deepseek_v3_cost import Hardware, Simulator, UNITS, schedule_groups
+from input.model_config import Run
+from power_timeline import rolling_max
+
+
+class SchedulingTests(unittest.TestCase):
+    def test_service_times(self):
+        hw = Hardware(devices=1, launch_us=1, util_limit=0.9)
+        work = (0, hw.vpu_ops*0.9, 0, hw.hbm_bandwidth*1.8, 0, 0, 0, 0)
+        op = hw.schedule('F', 'test', work)
+        for mode, seconds in [('serial', 3), ('parallel', 2), ('grouped', 3)]:
+            segments = list(op.slices(hw, schedule_groups(mode)))
+            self.assertAlmostEqual(sum(x.seconds for x in segments), seconds+1e-6)
+            self.assertEqual(segments[0].bottleneck, '启动')
+            self.assertTrue(all(max(x.util(hw)) <= 90+1e-8 for x in segments))
+            self.assertEqual(sum(x.work[1] for x in segments), work[1])
+            if mode == 'parallel':
+                self.assertGreater(segments[1].work[1], 0)
+                self.assertEqual(segments[-1].work[1], 0)
+                self.assertGreater(segments[-1].work[3], 0)
+
+    def test_modes_preserve_work(self):
+        hw = Hardware()
+        run = replace(Run(), global_batch=2*hw.devices)
+        sims = [Simulator(run, hw, mode=m).simulate_step() for m in ('parallel','grouped','serial')]
+        steps = [s.stages()['全步'] for s in sims]
+        self.assertLessEqual(sims[0].relaxed_seconds, steps[0].seconds)
+        self.assertLessEqual(steps[0].seconds, steps[1].seconds)
+        self.assertLessEqual(steps[1].seconds, steps[2].seconds)
+        for sim,step in zip(sims, steps):
+            self.assertTrue(math.isclose(math.fsum(e.seconds for _,e in sim.events()),step.seconds))
+            self.assertTrue(all(math.isclose(x,y) for x,y in zip(step.work, steps[0].work)))
+            self.assertEqual(step.work[5], 0)
+            self.assertGreater(step.work[6], 0)
+            self.assertTrue(math.isclose(step.work[7],step.work[3]))
+            self.assertTrue(all('MoE ' in e.name for e in sim.template if e.work[6]))
+        for _,e in sims[-1].events():
+            self.assertLessEqual(sum(x>0 for x in e.work),1)
+
+    def test_variants(self):
+        hw = Hardware(noc_bandwidth=1e10)
+        run = replace(Run(), global_batch=hw.devices, ep_size=1, precision='bf16', checkpoint=False, mtp=False)
+        s = Simulator(run,hw).simulate_step()
+        self.assertEqual(s.stages()['全步'].fp8, 0)
+        self.assertEqual(s.service[6], 0)
+        self.assertEqual(UNITS[s.service.index(max(s.service))], 'NoC')
+        with self.assertRaises(ValueError):
+            schedule_groups('grouped','VPU+HBM|VPU')
+
+
+class PowerTests(unittest.TestCase):
+    def test_fractional_window(self):
+        # 每个模块的最大值发生在不同时间。总功耗单独滑窗。
+        trace = [(0,.35,(0,4,4)),(.35,1.35,(8,0,8)),(1.35,2.5,(0,6,6))]
+        for (watts,start),(want,t) in zip(rolling_max(trace), [(8,.35),(6,1.35),(8,.35)]):
+            self.assertAlmostEqual(watts,want)
+            self.assertAlmostEqual(start,t)
+
+    def test_right_edge_and_short_trace(self):
+        trace = [(0,.6,(2,)),(.6,1.2,(8,)),(1.2,2.,(0,))]
+        w,t = rolling_max(trace)[0]
+        self.assertAlmostEqual(t,.2)
+        self.assertAlmostEqual(w,5.6)
+        self.assertIsNone(rolling_max(trace[:1]))
+        self.assertEqual(rolling_max([(0,1,(6,))]), [(6.,0.)])
+
+
+if __name__ == '__main__':
+    unittest.main()
