@@ -16,7 +16,7 @@ SERIAL_ORDER = 'HBM|NoC|VMEM|PCIe|ICI|LPU|TPE|VPU'
 @dataclass(frozen=True)
 class HardwareConfig:
     # 设备数须为专家并行度的整数倍，全局批量须能被设备数与本地微批大小的乘积整除。
-    devices: int = 16
+    devices: int = 64
 
     # 每设备 TPE 结构。暂按每个 TPE 内有 4 个阵列配置。
     tpe_count: int = 2
