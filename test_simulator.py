@@ -101,6 +101,17 @@ class OutputTests(unittest.TestCase):
 
 
 class PowerTests(unittest.TestCase):
+    def test_sweep_matches_full_trace(self):
+        from device_sweep import measure
+        hw = Hardware()
+        sim = Simulator(replace(Run(),global_batch=hw.devices*5), hw).simulate_step()
+        result = measure(sim)
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            total = power_timeline.analyze(power_timeline.from_simulator(sim),Path(tmp),draw=False)[-1]
+        for key,value in [('单设备平均_W',total.mean),('单设备事件峰值_W',total.peak),
+                          ('单设备最大1s平均_W',total.maximum_1s),('单设备能耗_J',total.energy)]:
+            self.assertTrue(math.isclose(result[key],value,rel_tol=1e-8),key)
+
     def test_fractional_window(self):
         # 每个模块的最大值发生在不同时间。总功耗单独滑窗。
         trace = [(0,.35,(0,4,4)),(.35,1.35,(8,0,8)),(1.35,2.5,(0,6,6))]
